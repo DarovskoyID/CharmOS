@@ -13,6 +13,7 @@ set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 build="${CHARMOS_BUILD:-$root/build}"
+mkdir -p "$build"
 # The ESP holds the 42 MiB initrd. Keeping it on the Windows mount makes the
 # firmware read it through drvfs (tens of seconds of boot); keep it on the
 # native filesystem and expose the documented path as a symlink.

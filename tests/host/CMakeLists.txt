@@ -1,3 +1,4 @@
+add_test(NAME test_run_entrypoint COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/test_run_entrypoint.sh ${CMAKE_SOURCE_DIR}/tools/run.sh)
 function(charmos_host_test name)
   add_executable(${name} ${ARGN})
   target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
