@@ -121,6 +121,7 @@ struct FsNode {
 };
 
 constinit void (*g_fs_node_closed)(uint64_t node) = nullptr;
+constinit void (*g_fs_node_closing)(proc::Process* owner, uint64_t node) = nullptr;
 
 // Сеть (docs/abi/socket.md): Net — право, Socket — соединение стека.
 struct NetObj {
@@ -868,8 +869,13 @@ Status kernel_send(Cap* endpoint, const void* bytes, uint64_t len, Cap* const* c
 
 Status sys_handle_close(uint32_t h) {
   sync::SpinGuard guard(g_lock);
-  auto* c = static_cast<Cap*>(me()->ipc.table.remove(h));
+  proc::Process* owner = me();
+  auto* c = static_cast<Cap*>(owner->ipc.table.remove(h));
   if (c == nullptr) return Status::BadHandle;
+  if (c->obj->type == Type::FsNode) {
+    auto* node = reinterpret_cast<FsNode*>(c->obj);
+    if (!node->dir && g_fs_node_closing != nullptr) g_fs_node_closing(owner, node->node);
+  }
   close_cap(c);
   return Status::Ok;
 }
@@ -2353,6 +2359,9 @@ void release_device(void* device) {
 // --- узлы ФС -----------------------------------------------------------------------------
 
 void set_fs_node_closed_hook(void (*hook)(uint64_t node)) { g_fs_node_closed = hook; }
+void set_fs_node_closing_hook(void (*hook)(proc::Process* owner, uint64_t node)) {
+  g_fs_node_closing = hook;
+}
 
 namespace {
 
@@ -2404,6 +2413,16 @@ Status get_fs_node(uint32_t h, uint32_t need, uint64_t* node, bool* dir, uint32_
   *dir = n->dir;
   *r = c->rights;
   return Status::Ok;
+}
+Status with_fs_node_file_lock(uint32_t h, uint32_t need, FsNodeFileLockApply apply, void* context) {
+  if (apply == nullptr) return Status::InvalidArgs;
+  sync::SpinGuard guard(g_lock);
+  Cap* c = lookup(me(), h);
+  if (c == nullptr) return Status::BadHandle;
+  if (c->obj->type != Type::FsNode) return Status::WrongType;
+  if ((c->rights & need) != need) return Status::AccessDenied;
+  auto* n = reinterpret_cast<FsNode*>(c->obj);
+  return apply(n->node, n->dir, context);
 }
 
 Status retain_fs_file(uint32_t h, uint64_t* node, void** lease) {

@@ -53,8 +53,10 @@
   ошибка `AlreadyExists`, если есть), бит 3 `Truncate`, бит 4 `Directory`
   (ожидается каталог; с `Create` — создать каталог).
 - `file_write` за концом файла расширяет его (дыра читается нулями).
-- `file_sync` возвращается, когда данные и метаданные файла на диске
-  (Flush устройства выполнен).
+- `file_sync` accepts readable regular-file and directory handles and waits for the
+  real filesystem/device flush barrier to complete. For files this persists file
+  data and metadata; on a directory handle the same barrier persists namespace
+  metadata. A barrier failure is returned as an I/O error.
 - `len` у чтения/записи — до 1 МиБ за вызов.
 
 ### 4.1. `Stat` (32 байта)
@@ -116,6 +118,20 @@ VolumeInfo API не расширен её счётчиками. `statvfs`/`fstat
 Символьные и жёсткие ссылки, права доступа UNIX и владельцы, переименование,
 отображение файлов в память, блокировки, уведомления об изменениях,
 монтирование ниже корня. Всё — новыми минорными версиями.
+
+### 7.1. v1.26: ограниченная whole-file advisory lock поддержка
+
+`file_lock` (syscall 88) добавлен в ABI 1.26 как минорное расширение. Он принимает
+`FileLockRequest` (32 байта, layout совместим с x86-64 `struct flock`) и
+поддерживает только `F_SETLK`, `SEEK_SET`, `l_start=0`, `l_len=0` для обычных
+файлов корневой ext2. `F_RDLCK` совместим с другими read locks; `F_WRLCK`
+конфликтует с любым lock другого процесса. Конфликт — `WouldBlock`. Владение
+process-associated: повторный lock того же файла тем же процессом обновляет
+его тип; `F_UNLCK`, закрытие любого libc file descriptor на этот файл или
+выход процесса снимают его lock. Несуществующий lock можно снять успешно.
+
+FAT, каталоги, byte-range locks и иные fcntl-команды не поддержаны и должны
+возвращать ошибку. Это не заявляет полную POSIX locking или SQLite совместимость.
 
 ## 8. Уточнения при реализации (2026-10-14)
 

@@ -10,6 +10,9 @@
 namespace kernel::ipc {
 struct Cap;
 }
+namespace kernel::proc {
+struct Process;
+}
 
 namespace kernel::fs {
 
@@ -68,5 +71,7 @@ Status sys_fs_unlink_typed(uint32_t dir, uint64_t path, uint64_t len,uint64_t di
 Status sys_fs_rename(uint32_t source_dir,uint64_t source,uint64_t source_len,
                      uint32_t target_dir,uint64_t target,uint64_t target_len);
 Status sys_file_resize(uint32_t file, uint64_t size);
+Status sys_file_lock(uint32_t file, uint64_t user_request);
+void release_process_file_locks(proc::Process* process);
 
 }  // namespace kernel::fs

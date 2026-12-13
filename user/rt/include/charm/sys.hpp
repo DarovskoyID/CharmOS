@@ -180,6 +180,9 @@ inline SysResult file_write(Handle f, const void* buf, uint64_t len, uint64_t of
   return syscall5(Number::FileWrite, f, reinterpret_cast<uint64_t>(buf), len, offset, 0);
 }
 inline Status file_sync(Handle f) { return syscall1(Number::FileSync, f).status; }
+inline Status file_lock(Handle f, const abi::fs::FileLockRequest* request) {
+  return syscall2(Number::FileLock, f, reinterpret_cast<uint64_t>(request)).status;
+}
 inline Status fs_stat(Handle h, abi::fs::Stat* out) {
   return syscall2(Number::FsStat, h, reinterpret_cast<uint64_t>(out)).status;
 }

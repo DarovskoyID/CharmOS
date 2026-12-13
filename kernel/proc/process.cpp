@@ -206,6 +206,7 @@ void begin_exit_locked(Process* p, int64_t code, bool killed) {
   if (obj != nullptr) ipc::thread_exited(obj, thread_code);
   ipc::job_thread_leave(p->job);
   if (last) {
+    fs::release_process_file_locks(p);  // advisory locks are process-owned
     ipc::teardown_process(p);  // до destroy: страницы VMO не принадлежат процессу
     p->space.destroy();
     ipc::job_uncharge_memory(p->job, p->charged_pages);

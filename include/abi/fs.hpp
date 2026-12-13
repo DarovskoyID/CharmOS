@@ -18,6 +18,25 @@ inline constexpr uint64_t kMaxPath = 4096;
 inline constexpr uint64_t kMaxComponent = 255;
 inline constexpr uint64_t kMaxTransfer = 1u << 20;  // file_read/file_write за вызов
 
+// v1.26 FileLock request: ABI-compatible with the supported fields of POSIX
+// struct flock on x86-64. Only whole-file SEEK_SET locks are implemented.
+struct FileLockRequest {
+  int16_t type;
+  int16_t whence;
+  uint32_t reserved;
+  int64_t start;
+  int64_t length;
+  int32_t pid;
+  uint32_t reserved2;
+};
+static_assert(sizeof(FileLockRequest) == 32);
+static_assert(offsetof(FileLockRequest, start) == 8);
+static_assert(offsetof(FileLockRequest, pid) == 24);
+inline constexpr int16_t kLockRead = 0;
+inline constexpr int16_t kLockWrite = 1;
+inline constexpr int16_t kLockUnlock = 2;
+inline constexpr int16_t kSeekSet = 0;
+
 inline constexpr uint32_t kTypeFile = 1;
 inline constexpr uint32_t kTypeDirectory = 2;
 

@@ -15,6 +15,7 @@
 #include "../sync/spinlock.hpp"
 #include "../sync/wait.hpp"
 #include "cache.hpp"
+#include "../proc/process.hpp"
 
 namespace kernel::fs {
 
@@ -99,6 +100,23 @@ bool is_open(uint64_t node) {
     if (o.count != 0 && o.node == node) return true;
   }
   return false;
+}
+
+// Process-associated whole-file advisory locks (fs ABI v1.26). Stable identity
+// is the mounted filesystem id + inode id already carried by FsNode handles.
+constexpr uint32_t kMaxAdvisoryLocks = 512;
+struct AdvisoryLock {
+  uint64_t node;
+  proc::Process* owner;
+  int16_t type;  // abi::fs::kLockRead or kLockWrite
+};
+constinit sync::Spinlock g_advisory_lock_guard{sync::LockRank::Block, "vfs.advisory-locks"};
+constinit AdvisoryLock g_advisory_locks[kMaxAdvisoryLocks] = {};
+
+void release_node_locks(proc::Process* owner, uint64_t node) {
+  sync::SpinGuard guard(g_advisory_lock_guard);
+  for (AdvisoryLock& lock : g_advisory_locks)
+    if (lock.owner == owner && lock.node == node) lock = {};
 }
 
 Status map(FsError e) {
@@ -206,6 +224,7 @@ bool mount_partition(uint32_t m, uint32_t disk, uint32_t part, const char* what)
   mt.io.init(disk, p.first_lba * 512, (p.last_lba - p.first_lba + 1) * 512);
   (void)bs;
   ipc::set_fs_node_closed_hook(&node_closed);
+  ipc::set_fs_node_closing_hook(&release_node_locks);
   lib::fs::Io* io = &mt.io;
   if (m == 1) {  // закрытая область: только зашифрованной, ключ из TPM
     if (!sysarea_unlock(&mt.io, &mt.key, &mt.xts)) return false;
@@ -436,6 +455,7 @@ Status sys_file_sync(uint32_t h) {
   Node file;
   uint32_t r;
   Status s = node_from(h, rights::kRead, false, &file, &r, &fs);
+  if (s == Status::WrongType) s = node_from(h, rights::kRead, true, &file, &r, &fs);
   if (s != Status::Ok) return s;
   return sync_all();
 }
@@ -659,6 +679,74 @@ Status sys_file_resize(uint32_t h, uint64_t size) {
   sync::MutexGuard guard(g_vfs);
   auto rs = fs->resize(file, size);
   return rs.is_ok() ? Status::Ok : map(rs.error());
+}
+
+namespace {
+struct FileLockApplyContext {
+  const abi::fs::FileLockRequest* request;
+  proc::Process* owner;
+};
+
+Status apply_file_lock(uint64_t handle_node, bool directory, void* opaque) {
+  if (directory) return Status::WrongType;
+  const auto& request = *static_cast<FileLockApplyContext*>(opaque)->request;
+  proc::Process* owner = static_cast<FileLockApplyContext*>(opaque)->owner;
+  if (owner == nullptr) return Status::BadHandle;
+
+  uint64_t local;
+  lib::fs::FileSystem* fs = fs_of(handle_node, &local);
+  if (fs == nullptr) return Status::NotSupported;
+  // FAT node ids do not currently promise stable inode identity/lifetime.
+  if (fs != g_mounts[0].fs || fs != &g_mounts[0].ext2) return Status::NotSupported;
+  const uint64_t node = global_id(mount_of(fs), local);
+
+  // Lock order is IPC (7) -> advisory Block (40), the same order as close's
+  // release hook. No reverse path acquires IPC while holding this guard.
+  sync::SpinGuard guard(g_advisory_lock_guard);
+  AdvisoryLock* own = nullptr;
+  AdvisoryLock* free_slot = nullptr;
+  for (AdvisoryLock& lock : g_advisory_locks) {
+    if (lock.owner == owner && lock.node == node) own = &lock;
+    else if (lock.owner != nullptr && lock.node == node && request.type != abi::fs::kLockUnlock &&
+             (request.type == abi::fs::kLockWrite || lock.type == abi::fs::kLockWrite))
+      return Status::WouldBlock;
+    if (lock.owner == nullptr && free_slot == nullptr) free_slot = &lock;
+  }
+  if (request.type == abi::fs::kLockUnlock) {
+    if (own != nullptr) *own = {};
+    return Status::Ok;
+  }
+  if (own != nullptr) {
+    own->type = request.type;
+    return Status::Ok;
+  }
+  if (free_slot == nullptr) return Status::NoMemory;
+  *free_slot = {node, owner, request.type};
+  return Status::Ok;
+}
+}  // namespace
+
+Status sys_file_lock(uint32_t h, uint64_t user_request) {
+  abi::fs::FileLockRequest request{};
+  if (!proc::copy_from_user(&request, user_request, sizeof request)) return Status::BadAddress;
+  // struct flock's padding and l_pid are not inputs to F_SETLK.
+  // Only POSIX F_SETLK's full-file form is currently implemented. Reject all
+  // byte ranges and relative origins instead of silently broadening a lock.
+  if (request.whence != abi::fs::kSeekSet || request.start != 0 || request.length != 0)
+    return Status::NotSupported;
+  if (request.type != abi::fs::kLockRead && request.type != abi::fs::kLockWrite &&
+      request.type != abi::fs::kLockUnlock) return Status::InvalidArgs;
+  const uint32_t need = request.type == abi::fs::kLockWrite ? rights::kWrite :
+                        request.type == abi::fs::kLockRead ? rights::kRead : 0;
+  FileLockApplyContext context{&request, proc::current_process()};
+  return ipc::with_fs_node_file_lock(h, need, &apply_file_lock, &context);
+}
+
+void release_process_file_locks(proc::Process* process) {
+  if (process == nullptr) return;
+  sync::SpinGuard guard(g_advisory_lock_guard);
+  for (AdvisoryLock& lock : g_advisory_locks)
+    if (lock.owner == process) lock = {};
 }
 
 Status sys_fs_rename(uint32_t source_dir,uint64_t source_path,uint64_t source_len,

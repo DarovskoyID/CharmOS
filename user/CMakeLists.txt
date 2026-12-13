@@ -46,6 +46,7 @@ function(charmos_c_program name)
 endfunction()
 
 charmos_c_program(libc_test tests/libc_test.cpp)
+charmos_c_program(lock_test tests/lock_test.cpp)
 charmos_c_program(socket_nonblock tests/socket_nonblock.cpp)
 charmos_c_program(network_addresses tests/network_addresses.cpp)
 charmos_c_program(network_compatibility tests/network_compatibility.cpp)

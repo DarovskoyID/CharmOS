@@ -94,9 +94,16 @@ void release_device(void* device);
 // --- узлы ФС (docs/abi/fs.md): объект ядра «файл/каталог» по id узла ----------------------
 // Хук вызывается, когда объект узла освобождён (VFS ведёт счётчик открытых).
 void set_fs_node_closed_hook(void (*hook)(uint64_t node));
+void set_fs_node_closing_hook(void (*hook)(proc::Process* owner, uint64_t node));
 Status create_fs_node(uint64_t node, bool dir, uint32_t rights, Cap** out);
 Status install_fs_node(uint64_t node, bool dir, uint32_t rights, uint64_t* out);
 Status get_fs_node(uint32_t h, uint32_t need, uint64_t* node, bool* dir, uint32_t* rights);
+// Linearize a bounded file-lock-table update with close: validates the live
+// FsNode and its rights, then invokes apply while holding the IPC handle guard.
+// The callback must not usercopy, perform I/O, block, or re-enter IPC; it may
+// only take locks ranked after Ipc (currently the VFS advisory Block lock).
+using FsNodeFileLockApply = Status (*)(uint64_t node, bool directory, void* context);
+Status with_fs_node_file_lock(uint32_t h, uint32_t need, FsNodeFileLockApply apply, void* context);
 // Kernel-only lifetime lease for one synchronous file operation. No user
 // handle or new authority is created; closing/reusing h cannot retarget it.
 Status retain_fs_file(uint32_t h, uint64_t* node, void** lease);

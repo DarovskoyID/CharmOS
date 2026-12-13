@@ -764,6 +764,14 @@ int close(int fd) {
   Guard g(fd_lock());
   Fd* f = fd_get(fd);
   if (f == nullptr) return fail_errno(EBADF);
+  if (f->kind == Kind::File) {
+    abi::fs::FileLockRequest request{abi::fs::kLockUnlock, abi::fs::kSeekSet, 0, 0, 0, 0, 0};
+    Status status = charm::file_lock(f->handle, &request);
+    // An older kernel cannot have granted a lock through this ABI. Preserve
+    // close compatibility there; other failures leave the descriptor open.
+    if (status != Status::Ok && status != Status::NotSupported)
+      return fail_errno(errno_from(status));
+  }
   g_fds[fd] = {};
   release_description(f);
   return 0;
@@ -799,6 +807,11 @@ int dup2(int fd, int to) {
   Fd* f = fd_get(fd);
   if (f == nullptr || to < 0 || to >= g_fd_limit) return fail_errno(EBADF);
   if (fd == to) return to;
+  if (Fd* replaced = g_fds[to].description; replaced && replaced->kind == Kind::File) {
+    abi::fs::FileLockRequest request{abi::fs::kLockUnlock, abi::fs::kSeekSet, 0, 0, 0, 0, 0};
+    Status status = charm::file_lock(replaced->handle, &request);
+    if (status != Status::Ok && status != Status::NotSupported) return fail_errno(errno_from(status));
+  }
   if (g_fds[to].description) release_description(g_fds[to].description);
   g_fds[to] = {f, false};
   ++f->refs;
@@ -822,6 +835,22 @@ int fcntl(int fd, int command, ...) {
     if (__atomic_load_n(&value->nonblock, __ATOMIC_RELAXED)) mode |= O_NONBLOCK;
     if (value->kind == Kind::Dir) mode |= O_DIRECTORY;
     return mode;
+  }
+  if (command == F_SETLK) {
+    if (value->kind != Kind::File) return fail_errno(EBADF);
+    va_list lock_args;
+    va_start(lock_args, command);
+    auto* request = va_arg(lock_args, struct flock*);
+    va_end(lock_args);
+    if (request == nullptr) return fail_errno(EFAULT);
+    static_assert(sizeof(struct flock) == sizeof(abi::fs::FileLockRequest));
+    static_assert(__builtin_offsetof(struct flock, l_start) == __builtin_offsetof(abi::fs::FileLockRequest, start));
+    static_assert(__builtin_offsetof(struct flock, l_len) == __builtin_offsetof(abi::fs::FileLockRequest, length));
+    static_assert(__builtin_offsetof(struct flock, l_pid) == __builtin_offsetof(abi::fs::FileLockRequest, pid));
+    auto* compatible = reinterpret_cast<const abi::fs::FileLockRequest*>(request);
+    Status status = charm::file_lock(value->handle, compatible);
+    if (status == Status::NotSupported) return fail_errno(ENOTSUP);
+    return status == Status::Ok ? 0 : fail_errno(errno_from(status));
   }
   if (command != F_SETFD && command != F_SETFL && command != F_DUPFD && command != F_DUPFD_CLOEXEC)
     return fail_errno(ENOTSUP);
@@ -957,7 +986,7 @@ int isatty(int fd) {
 int fsync(int fd) {
   FdLease lease(fd);
   Fd* f = lease.get();
-  if (f == nullptr || f->kind != Kind::File) return fail_errno(EBADF);
+  if (f == nullptr || (f->kind != Kind::File && f->kind != Kind::Dir)) return fail_errno(EBADF);
   Status s = charm::file_sync(f->handle);
   return s == Status::Ok ? 0 : fail(s);
 }

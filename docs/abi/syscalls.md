@@ -139,3 +139,5 @@ RuntimeQuery(8) — docs/abi/application-sdk.md.
 Дополнение 1.18: ChannelQuery=81, ChannelShutdown=82 и готовность каналов к
 записи — docs/abi/channel-control.md. Старые сообщения и номера сохранены.
 
+
+ABI revision 1.26 (2026-12-13): FileLock=88; limited whole-file advisory locks, documented in docs/abi/fs.md section 7.1.
