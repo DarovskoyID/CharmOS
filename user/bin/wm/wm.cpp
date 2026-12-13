@@ -1027,7 +1027,7 @@ void minimize(int wi) {
 void request_close(int wi) {
   if (wi < 0 || wi >= kMaxWindows || !g_win[wi].used || g_win[wi].closing) return;
   if (wi == g_browser_window) {
-    g_browser_user_requested = false;
+    // Keep the request armed until the client confirms window destruction.
     g_browser_open_ns = 0;
     g_browser_focus_pending = false;
     g_browser_focus_deadline = g_browser_request_ns = 0;
@@ -1039,7 +1039,7 @@ void request_close(int wi) {
     damage(g_win[wi].frame);
     if (g_focus == wi) g_focus = -1;
     focus_top_visible();
-    init_command("stop browser");
+    send_event(g_win[wi].client, wm::kCloseRequest, g_win[wi].id, 0);
     printf("wm: browser close requested\n");
     return;
   }
@@ -1138,7 +1138,10 @@ void poll_client_health(uint64_t now) {
     if (w.closing) {
       if (w.close_deadline != 0 && now >= w.close_deadline) {
         printf("wm: window %u close timeout\n", w.id);
-        if (i == g_browser_window) init_command("kill browser");
+        if (i == g_browser_window) {
+          g_browser_user_requested = false;
+          init_command("kill browser");
+        }
         bool seen = false;
         for (int k = 0; k < nf; ++k) if (force[k] == w.client) seen = true;
         if (!seen && nf < kMaxWindows) force[nf++] = w.client;
